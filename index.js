@@ -6,6 +6,7 @@ const path = require("node:path");
 const { PDFParse } = require("pdf-parse");
 const interviewBackend = require("./backend");
 const { createAccessGate } = require("./access-gate");
+const { logAuditEvent } = require("./audit-log");
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -33,6 +34,16 @@ const uploadResume = multer({
     callback(null, true);
   },
 }).single("resume");
+
+function sendResumeUploadResult(request, response, status, message, success = false, details = {}) {
+  logAuditEvent("resume_upload", {
+    account: request.user?.username || "unknown",
+    result: success ? "success" : "failure",
+    status,
+    ...details,
+  });
+  return response.status(status).json(message);
+}
 
 const stopWords = new Set(
   "a an and are as at be been being by for from had has have he her hers him his i in into is it its me my of on or our ours she that the their theirs them they this to was we were which who will with you your yours about across after all also am any because before between both but can could did do does during each few further here how if more most no nor not only other own same so some such than then there these those through too under until up very what when where while why work worked working using via"
@@ -248,40 +259,58 @@ app.post("/api/resumes/keywords", (request, response) => {
     if (uploadError) {
       if (uploadError instanceof multer.MulterError) {
         const status = uploadError.code === "LIMIT_FILE_SIZE" ? 413 : 400;
-        return response.status(status).json({ error: uploadError.message });
+        return sendResumeUploadResult(request, response, status, { error: uploadError.message });
       }
 
       if (uploadError instanceof UnsupportedFileTypeError) {
-        return response.status(415).json({ error: uploadError.message });
+        return sendResumeUploadResult(request, response, 415, { error: uploadError.message });
       }
 
-      return response.status(500).json({ error: "Resume upload failed." });
+      return sendResumeUploadResult(request, response, 500, { error: "Resume upload failed." });
     }
 
     if (!request.file) {
-      return response.status(400).json({ error: 'Attach one PDF in the "resume" field.' });
+      return sendResumeUploadResult(
+        request,
+        response,
+        400,
+        { error: 'Attach one PDF in the "resume" field.' }
+      );
     }
 
     const pdfHeader = Buffer.from("%PDF-");
     if (!request.file.buffer.subarray(0, 1024).includes(pdfHeader)) {
-      return response.status(415).json({ error: "The uploaded file does not appear to be a PDF." });
+      return sendResumeUploadResult(
+        request,
+        response,
+        415,
+        { error: "The uploaded file does not appear to be a PDF." }
+      );
     }
 
     parseResume(request.file.buffer)
       .then((parsed) => {
         const text = parsed.text.trim();
         if (!text) {
-          return response.status(422).json({
+          return sendResumeUploadResult(request, response, 422, {
             error: "No readable text was found. Image-only or scanned PDFs need OCR.",
           });
         }
 
-        return response.status(200).json({
-          keywords: extractKeywords(text),
-        });
+        const keywords = extractKeywords(text);
+        return sendResumeUploadResult(
+          request,
+          response,
+          200,
+          { keywords },
+          true,
+          { keywordCount: keywords.length }
+        );
       })
       .catch(() => {
-        response.status(422).json({ error: "Unable to parse this PDF. Check that it is valid and not password-protected." });
+        sendResumeUploadResult(request, response, 422, {
+          error: "Unable to parse this PDF. Check that it is valid and not password-protected.",
+        });
       });
   });
 });
