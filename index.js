@@ -1,0 +1,291 @@
+require("dotenv").config();
+
+const express = require("express");
+const multer = require("multer");
+const path = require("node:path");
+const { PDFParse } = require("pdf-parse");
+const interviewBackend = require("./backend");
+const { createAccessGate } = require("./access-gate");
+
+const app = express();
+const port = Number(process.env.PORT) || 3000;
+const maxResumeSize = 5 * 1024 * 1024;
+const frontendBuildDirectory = path.join(__dirname, "frontend", "dist");
+
+app.use(createAccessGate());
+app.use(express.static(frontendBuildDirectory));
+app.use("/api/interview", interviewBackend);
+
+class UnsupportedFileTypeError extends Error {}
+
+const uploadResume = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: maxResumeSize, files: 1, fields: 0, parts: 1 },
+  fileFilter: (_request, file, callback) => {
+    const isPdf =
+      file.mimetype === "application/pdf" ||
+      path.extname(file.originalname).toLowerCase() === ".pdf";
+
+    if (!isPdf) {
+      return callback(new UnsupportedFileTypeError("Upload a PDF resume."));
+    }
+
+    callback(null, true);
+  },
+}).single("resume");
+
+const stopWords = new Set(
+  "a an and are as at be been being by for from had has have he her hers him his i in into is it its me my of on or our ours she that the their theirs them they this to was we were which who will with you your yours about across after all also am any because before between both but can could did do does during each few further here how if more most no nor not only other own same so some such than then there these those through too under until up very what when where while why work worked working using via"
+    .split(" ")
+);
+
+const resumeBoilerplate = new Set(
+  "resume résumé cv curriculum vitae profile summary objective experience experienced responsibilities responsibility achievements achievement education skills skill employment references project projects professional career company role position candidate results duties"
+    .split(" ")
+);
+
+const recognizedKeywords = [
+  "javascript", "typescript", "node.js", "nodejs", "python", "java", "c++", "c#", "go", "rust", "php", "ruby", "swift", "kotlin", "sql",
+  "html", "css", "react", "angular", "vue", "next.js", "express", "django", "flask", "fastapi", "spring boot", ".net", "asp.net",
+  "aws", "azure", "google cloud", "gcp", "docker", "kubernetes", "terraform", "jenkins", "github actions", "git", "linux",
+  "postgresql", "mysql", "mongodb", "redis", "snowflake", "databricks", "apache spark", "kafka", "tableau", "power bi",
+  "machine learning", "deep learning", "natural language processing", "nlp", "generative ai", "large language models", "llm", "pandas", "numpy", "pytorch", "tensorflow", "scikit-learn",
+  "data analysis", "data analytics", "project management", "product management", "agile", "scrum", "leadership", "communication", "stakeholder management", "sales", "marketing", "strategy", "budgeting", "customer service"
+];
+
+const keywordLabels = {
+  javascript: "JavaScript",
+  typescript: "TypeScript",
+  "node.js": "Node.js",
+  nodejs: "Node.js",
+  "c++": "C++",
+  "c#": "C#",
+  php: "PHP",
+  sql: "SQL",
+  html: "HTML",
+  css: "CSS",
+  "next.js": "Next.js",
+  "spring boot": "Spring Boot",
+  ".net": ".NET",
+  "asp.net": "ASP.NET",
+  aws: "AWS",
+  gcp: "GCP",
+  "google cloud": "Google Cloud",
+  "github actions": "GitHub Actions",
+  "power bi": "Power BI",
+  nlp: "NLP",
+  llm: "LLM",
+  "generative ai": "Generative AI",
+  "large language models": "Large Language Models",
+  "scikit-learn": "scikit-learn",
+  "apache spark": "Apache Spark",
+};
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function countPhrase(text, phrase) {
+  const pattern = escapeRegExp(phrase).replace(/\s+/g, "\\s+");
+  const matcher = new RegExp(`(^|[^\\p{L}\\p{N}])${pattern}(?=$|[^\\p{L}\\p{N}])`, "giu");
+  return [...text.matchAll(matcher)].length;
+}
+
+function extractKeywords(text) {
+  const normalizedText = text.normalize("NFKC").toLowerCase();
+  const frequencies = new Map();
+  const coveredTerms = new Set();
+
+  for (const phrase of recognizedKeywords) {
+    const count = countPhrase(normalizedText, phrase);
+    if (count > 0) {
+      const label = keywordLabels[phrase] || phrase.replace(/\b\w/g, (letter) => letter.toUpperCase());
+      frequencies.set(label, (frequencies.get(label) || 0) + count);
+      for (const term of phrase.split(/\s+/)) coveredTerms.add(term.replace(/[^\p{L}\p{N}+#.]/gu, ""));
+    }
+  }
+
+  const words = normalizedText.match(/[\p{L}][\p{L}\p{N}+#.-]{2,}/gu) || [];
+  for (const word of words) {
+    if (stopWords.has(word) || resumeBoilerplate.has(word) || coveredTerms.has(word)) continue;
+    frequencies.set(word, (frequencies.get(word) || 0) + 1);
+  }
+
+  return [...frequencies.entries()]
+    .sort(([wordA, countA], [wordB, countB]) => countB - countA || wordA.localeCompare(wordB))
+    .slice(0, 25)
+    .map(([keyword, count]) => ({ keyword, count }));
+}
+
+async function parseResume(buffer) {
+  const parser = new PDFParse({ data: buffer });
+  try {
+    return await parser.getText();
+  } finally {
+    await parser.destroy();
+  }
+}
+
+app.get("/", (_request, response) => {
+  response.type("html").send(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Resume keyword extractor</title>
+    <style>
+      body { font: 16px system-ui, sans-serif; max-width: 44rem; margin: 10vh auto; padding: 0 1.25rem; color: #172033; background: #f6f8fb; }
+      main { border: 1px solid #dbe2ea; border-radius: 16px; padding: 2rem; background: #fff; box-shadow: 0 12px 32px rgb(23 32 51 / 8%); }
+      h1 { margin: 0 0 .5rem; }
+      p { line-height: 1.5; }
+      label { display: block; margin: 1.5rem 0 .5rem; font-weight: 600; }
+      input { display: block; width: 100%; box-sizing: border-box; padding: .8rem; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+      button { margin-top: 1rem; padding: .75rem 1rem; border: 0; border-radius: 8px; background: #2457d6; color: white; font: inherit; font-weight: 600; cursor: pointer; }
+      button:disabled { opacity: .6; cursor: wait; }
+      #status { min-height: 1.5rem; }
+      #status.error { color: #b42318; }
+      #status.success { color: #147d4a; }
+      #keywords { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .5rem; padding: 0; list-style: none; }
+      #keywords li { display: flex; justify-content: space-between; gap: 1rem; padding: .65rem .8rem; border: 1px solid #dbe2ea; border-radius: 8px; }
+      #keywords li span:last-child { color: #526078; }
+      .hint { color: #526078; font-size: .9rem; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Resume keyword extractor</h1>
+      <p>Upload a PDF resume to extract its most frequent skills and keywords.</p>
+      <form id="resume-form">
+        <label for="resume">Choose a PDF resume</label>
+        <input id="resume" name="resume" type="file" accept=".pdf,application/pdf" required>
+        <p class="hint">Maximum file size: 5 MB. Scanned image-only PDFs are not supported.</p>
+        <button id="submit-button" type="submit">Extract keywords</button>
+      </form>
+      <p id="status" role="status" aria-live="polite"></p>
+      <section id="results" aria-labelledby="results-heading" hidden>
+        <h2 id="results-heading">Extracted keywords</h2>
+        <ul id="keywords"></ul>
+      </section>
+    </main>
+    <script>
+      const form = document.querySelector("#resume-form");
+      const fileInput = document.querySelector("#resume");
+      const submitButton = document.querySelector("#submit-button");
+      const status = document.querySelector("#status");
+      const results = document.querySelector("#results");
+      const keywordList = document.querySelector("#keywords");
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const file = fileInput.files[0];
+        if (!file) return;
+
+        const formData = new FormData();
+        formData.append("resume", file);
+        submitButton.disabled = true;
+        status.className = "";
+        status.textContent = "Analyzing resume…";
+        results.hidden = true;
+        keywordList.replaceChildren();
+
+        try {
+          const response = await fetch("/api/resumes/keywords", {
+            method: "POST",
+            body: formData,
+          });
+          let data;
+          try {
+            data = await response.json();
+          } catch {
+            throw new Error("The server returned an invalid response.");
+          }
+
+          if (!response.ok) {
+            throw new Error(data.error || "Resume analysis failed.");
+          }
+          if (
+            !Array.isArray(data.keywords) ||
+            !data.keywords.every(
+              (item) =>
+                typeof item.keyword === "string" &&
+                typeof item.count === "number"
+            )
+          ) {
+            throw new Error("The server returned an invalid keyword list.");
+          }
+
+          for (const item of data.keywords) {
+            const row = document.createElement("li");
+            const name = document.createElement("span");
+            const count = document.createElement("span");
+            name.textContent = item.keyword;
+            count.textContent = String(item.count);
+            row.append(name, count);
+            keywordList.append(row);
+          }
+          results.hidden = false;
+          status.className = "success";
+          status.textContent = "Found " + data.keywords.length + " keywords.";
+        } catch (error) {
+          status.className = "error";
+          status.textContent =
+            error instanceof Error ? error.message : "Resume analysis failed.";
+        } finally {
+          submitButton.disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>`);
+});
+
+app.get("/ping", (_request, response) => {
+  response.status(200).json({ status: "ok", message: "Server is live" });
+});
+
+app.post("/api/resumes/keywords", (request, response) => {
+  uploadResume(request, response, (uploadError) => {
+    if (uploadError) {
+      if (uploadError instanceof multer.MulterError) {
+        const status = uploadError.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+        return response.status(status).json({ error: uploadError.message });
+      }
+
+      if (uploadError instanceof UnsupportedFileTypeError) {
+        return response.status(415).json({ error: uploadError.message });
+      }
+
+      return response.status(500).json({ error: "Resume upload failed." });
+    }
+
+    if (!request.file) {
+      return response.status(400).json({ error: 'Attach one PDF in the "resume" field.' });
+    }
+
+    const pdfHeader = Buffer.from("%PDF-");
+    if (!request.file.buffer.subarray(0, 1024).includes(pdfHeader)) {
+      return response.status(415).json({ error: "The uploaded file does not appear to be a PDF." });
+    }
+
+    parseResume(request.file.buffer)
+      .then((parsed) => {
+        const text = parsed.text.trim();
+        if (!text) {
+          return response.status(422).json({
+            error: "No readable text was found. Image-only or scanned PDFs need OCR.",
+          });
+        }
+
+        return response.status(200).json({
+          keywords: extractKeywords(text),
+        });
+      })
+      .catch(() => {
+        response.status(422).json({ error: "Unable to parse this PDF. Check that it is valid and not password-protected." });
+      });
+  });
+});
+
+app.listen(port, "0.0.0.0", () => {
+  console.log(`Server is listening on port ${port}`);
+});
