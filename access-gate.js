@@ -11,6 +11,8 @@ function isLoopbackHost(host = "") {
 
 function createAccessGate() {
   return (request, response, next) => {
+    if (request.method === "GET" && request.path === "/ping") return next();
+
     const configuredPassword = process.env.APP_ACCESS_PASSWORD;
     const isLocalRequest =
       isLoopbackAddress(request.socket?.remoteAddress) && isLoopbackHost(request.headers.host);

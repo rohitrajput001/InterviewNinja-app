@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: interviewninja-app
+    runtime: node
+    region: oregon
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node index.js
+    healthCheckPath: /ping
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: APP_ACCESS_PASSWORD
+        sync: false
+      - key: OPENAI_BASE_URL
+        value: https://api.bluesminds.com/v1
+      - key: OPENAI_MODEL
+        value: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
