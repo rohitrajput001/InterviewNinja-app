@@ -11,14 +11,25 @@ function isLoopbackHost(host = "") {
 
 function createAccessGate() {
   return (request, response, next) => {
-    if (request.method === "GET" && request.path === "/ping") return next();
+    const requestPath = request.path || request.url?.split("?")[0];
+
+    if (request.method === "GET" && requestPath === "/ping") return next();
+    const redirectFavicon = () => {
+      if (request.method !== "GET" || requestPath !== "/favicon.ico") return false;
+      response.statusCode = 302;
+      response.setHeader("Location", "/favicon.svg");
+      response.end();
+      return true;
+    };
 
     const configuredPassword = process.env.APP_ACCESS_PASSWORD;
     const isLocalRequest =
       isLoopbackAddress(request.socket?.remoteAddress) && isLoopbackHost(request.headers.host);
 
     if (!configuredPassword) {
-      if (isLocalRequest) return next();
+      if (isLocalRequest) {
+        return redirectFavicon() || next();
+      }
       response.statusCode = 503;
       response.setHeader("Content-Type", "text/plain; charset=utf-8");
       return response.end("Set APP_ACCESS_PASSWORD before allowing access from other devices.");
@@ -47,7 +58,9 @@ function createAccessGate() {
     const passwordMatches =
       supplied.length === expected.length && timingSafeEqual(supplied, expected);
 
-    if (suppliedUsername === "interview" && passwordMatches) return next();
+    if (suppliedUsername === "interview" && passwordMatches) {
+      return redirectFavicon() || next();
+    }
 
     response.statusCode = 401;
     response.setHeader("WWW-Authenticate", 'Basic realm="InterviewNinja", charset="UTF-8"');
