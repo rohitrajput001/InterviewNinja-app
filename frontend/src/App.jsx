@@ -1,320 +1,78 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import InterviewChat from "./InterviewChat.jsx";
 
+const fields = ["Software Engineering", "Data Science & AI", "Product Management", "UI/UX Design", "Finance & Accounting", "Consulting", "Marketing", "Sales", "Operations", "Healthcare", "Mechanical Engineering", "Electrical Engineering", "Civil Engineering", "Law", "Human Resources", "Other"];
+const modes = ["Full Mixed Loop", "Technical / Domain Deep-Dive", "Problem-Solving Sprint", "Behavioral & Leadership", "Rapid-Fire Warmup"];
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 
-function Icon({ name, size = 20 }) {
-  const common = {
-    width: size,
-    height: size,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.8,
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
-    "aria-hidden": true,
-  };
-
-  if (name === "sparkle") {
-    return <svg {...common}><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" /></svg>;
-  }
-  if (name === "file") {
-    return <svg {...common}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6M8 13h8M8 17h8" /></svg>;
-  }
-  if (name === "shield") {
-    return <svg {...common}><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z" /><path d="m9 12 2 2 4-4" /></svg>;
-  }
-  if (name === "arrow") {
-    return <svg {...common}><path d="M5 12h14M13 6l6 6-6 6" /></svg>;
-  }
-  if (name === "close") {
-    return <svg {...common}><path d="m18 6-12 12M6 6l12 12" /></svg>;
-  }
-  if (name === "check") {
-    return <svg {...common}><path d="m5 12 4 4L19 6" /></svg>;
-  }
-  return <svg {...common}><path d="M12 3v12m0 0 4-4m-4 4-4-4" /><path d="M5 17v3h14v-3" /></svg>;
-}
-
-function formatFileSize(bytes) {
-  return bytes < 1024 * 1024
-    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
-    : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 export default function App() {
-  const fileInputRef = useRef(null);
-  const [activeView, setActiveView] = useState("resume");
-  const [file, setFile] = useState(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [keywords, setKeywords] = useState(null);
-  const [preferredRole, setPreferredRole] = useState("");
-  const [error, setError] = useState("");
-
-  function selectFile(candidate) {
-    if (isUploading) return;
+  const input = useRef(null);
+  const [file, setFile] = useState(null), [drag, setDrag] = useState(false), [busy, setBusy] = useState(false);
+  const [keywords, setKeywords] = useState(null), [profile, setProfile] = useState(null), [profileId, setProfileId] = useState(""), [error, setError] = useState("");
+  const [role, setRole] = useState(""), [field, setField] = useState(""), [jd, setJd] = useState(""), [mode, setMode] = useState(modes[0]), [intensity, setIntensity] = useState("Balanced"), [dark, setDark] = useState(true), [studio, setStudio] = useState(false);
+  const [account, setAccount] = useState(null), [adminLogs, setAdminLogs] = useState([]), [adminError, setAdminError] = useState("");
+  const canPractice = !account || account.role === "candidate";
+  useEffect(() => {
+    fetch("/api/me")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load account information.");
+        const data = await response.json();
+        setAccount(data);
+        if (data.role === "admin") {
+          const logsResponse = await fetch("/api/admin/logs");
+          if (!logsResponse.ok) throw new Error("Admin logs are unavailable.");
+          const logsData = await logsResponse.json();
+          setAdminLogs(logsData.logs || []);
+        }
+      })
+      .catch((loadError) => setAdminError(loadError.message));
+  }, []);
+  function choose(f) { setError(""); if (!f) return; if (!/\.pdf$/i.test(f.name) || f.type && f.type !== "application/pdf") return setError("Choose a PDF resume."); if (f.size > MAX_FILE_SIZE) return setError("PDFs must be 5 MB or smaller."); setFile(f); setKeywords(null); setProfile(null); }
+  async function analyze(e) { e.preventDefault(); if (!file || busy) return; setBusy(true); setError(""); const fd = new FormData(); fd.append("resume", file); try { const r = await fetch("/api/resumes/keywords", { method: "POST", body: fd }); const d = await r.json(); if (!r.ok) throw Error(d.error || "Resume analysis failed."); setKeywords(d.keywords || []); setProfile(d.profile || { domain: "Generalist", seniority: "Not detected", education: "Not detected", experience: "Review your resume" }); setProfileId(d.profileId || ""); setField((v) => v || d.profile?.domain || "Software Engineering"); setRole((v) => v || (d.profile?.domain === "Software Engineering" ? "Software Engineer" : d.profile?.domain || "Candidate")); } catch (err) { setError(err.message || "Could not analyze the PDF."); } finally { setBusy(false); } }
+  async function clearResumeData() {
     setError("");
-    setKeywords(null);
-
-    if (!candidate) {
-      setFile(null);
-      return;
-    }
-    if (!candidate.name.toLowerCase().endsWith(".pdf")) {
-      setFile(null);
-      setError("Please choose a PDF file.");
-      return;
-    }
-    if (candidate.size > MAX_FILE_SIZE) {
-      setFile(null);
-      setError("This file is larger than 5 MB. Choose a smaller PDF.");
-      return;
-    }
-
-    setFile(candidate);
-  }
-
-  function handleDrop(event) {
-    event.preventDefault();
-    setIsDragging(false);
-    if (isUploading) return;
-    selectFile(event.dataTransfer.files?.[0]);
-  }
-
-  function clearFile() {
-    if (isUploading) return;
-    setFile(null);
-    setKeywords(null);
-    setError("");
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  }
-
-  async function handleSubmit(event) {
-    event.preventDefault();
-    if (!file || isUploading) return;
-
-    const formData = new FormData();
-    formData.append("resume", file);
-    setIsUploading(true);
-    setError("");
-    setKeywords(null);
-
     try {
-      const response = await fetch("/api/resumes/keywords", {
-        method: "POST",
-        body: formData,
-      });
-      let data;
-      try {
-        data = await response.json();
-      } catch {
-        throw new Error("The server returned an invalid response.");
+      if (profileId) {
+        const response = await fetch(`/api/resumes/profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" });
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          throw new Error(data.error || "Could not delete the saved resume profile.");
+        }
       }
-
-      if (!response.ok) {
-        const message =
-          data && typeof data.error === "string"
-            ? data.error
-            : "We couldn’t analyze this resume. Please try again.";
-        throw new Error(message);
-      }
-      if (
-        !data ||
-        !Array.isArray(data.keywords) ||
-        !data.keywords.every(
-          (item) =>
-            item &&
-            typeof item.keyword === "string" &&
-            Number.isInteger(item.count) &&
-            item.count > 0
-        )
-      ) {
-        throw new Error("The server returned an invalid keyword list.");
-      }
-
-      setKeywords(data.keywords);
-    } catch (uploadError) {
-      setError(
-        uploadError instanceof Error
-          ? uploadError.message
-          : "Something went wrong while uploading your resume."
-      );
-    } finally {
-      setIsUploading(false);
+      setFile(null); setKeywords(null); setProfile(null); setProfileId("");
+      if (input.current) input.current.value = "";
+    } catch (deleteError) {
+      setError(deleteError.message || "Could not delete the saved resume profile.");
     }
   }
-
-  if (activeView === "interview") {
-    return <InterviewChat keywords={keywords || []} role={preferredRole.trim()} onBack={() => setActiveView("resume")} />;
+  async function deleteAccountData() {
+    const confirmed = window.confirm("Delete all saved resume profiles and interview sessions for this account? This cannot be undone.");
+    if (!confirmed) return;
+    setError("");
+    try {
+      const response = await fetch("/api/account/data", { method: "DELETE" });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "Could not delete account data.");
+      }
+      setFile(null); setKeywords(null); setProfile(null); setProfileId("");
+      if (input.current) input.current.value = "";
+    } catch (deleteError) {
+      setError(deleteError.message || "Could not delete account data.");
+    }
   }
-
-  return (
-    <div className="app-shell">
-      <header className="topbar">
-        <a className="brand" href="/" aria-label="Point Extractor home">
-          <span className="brand-mark"><Icon name="sparkle" size={21} /></span>
-          <span>Point Extractor</span>
-        </a>
-        <div className="topbar-note"><span className="live-dot" /> Resume keyword studio</div>
-        <nav className="topbar-actions" aria-label="Main navigation">
-          <button
-            className="topbar-link"
-            type="button"
-            onClick={() => setActiveView("interview")}
-            disabled={!keywords?.length || !preferredRole.trim()}
-            title={keywords?.length && preferredRole.trim() ? "Start an interview based on your resume and preferred role" : "Analyze a resume and enter your preferred role to start an interview"}
-          >Technical interview <Icon name="arrow" size={15} /></button>
-          <a className="topbar-link" href="#how-it-works">How it works</a>
-        </nav>
-      </header>
-
-      <main className="page-content">
-        <section className="hero">
-          <div className="hero-copy">
-            <div className="eyebrow"><span className="eyebrow-line" /> A sharper way to be seen</div>
-            <h1>Your experience,<br /><span>in focus.</span></h1>
-            <p className="hero-description">
-              Find the skills and strengths already in your story. Upload your resume and choose your preferred SDE role to start a scored technical interview.
-            </p>
-          </div>
-          <div className="hero-art" aria-hidden="true">
-            <div className="orbit orbit-one" />
-            <div className="orbit orbit-two" />
-            <div className="art-paper">
-              <div className="paper-top"><span /><span /><span /></div>
-              <div className="paper-avatar" />
-              <div className="paper-name" />
-              <div className="paper-title" />
-              <div className="paper-rule" />
-              <div className="paper-line line-wide" />
-              <div className="paper-line" />
-              <div className="paper-line line-short" />
-              <div className="paper-tags"><i /><i /><i /></div>
-            </div>
-            <div className="art-sparkle sparkle-a"><Icon name="sparkle" size={22} /></div>
-            <div className="art-sparkle sparkle-b"><Icon name="sparkle" size={16} /></div>
-            <div className="art-pill">A little more you <span>✦</span></div>
-          </div>
-        </section>
-
-        <section className="workspace" aria-label="Resume keyword extraction">
-          <form className="upload-card" onSubmit={handleSubmit}>
-            <div className="card-heading">
-              <div>
-                <div className="section-kicker">01 <span>·</span> Add your resume</div>
-                <h2>Start with your story</h2>
-              </div>
-              <div className="pdf-badge">PDF <span>↗</span></div>
-            </div>
-
-            <label className="role-field" htmlFor="preferred-role">
-              <span>Preferred SDE role</span>
-              <input
-                id="preferred-role"
-                type="text"
-                value={preferredRole}
-                maxLength={100}
-                placeholder="e.g. Backend Engineer"
-                onChange={(event) => setPreferredRole(event.target.value)}
-              />
-            </label>
-
-            <div
-              className={`dropzone${isDragging ? " is-dragging" : ""}${file ? " has-file" : ""}`}
-              onDragEnter={(event) => { event.preventDefault(); setIsDragging(true); }}
-              onDragOver={(event) => event.preventDefault()}
-              onDragLeave={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget)) setIsDragging(false);
-              }}
-              onDrop={handleDrop}
-            >
-              <input
-                ref={fileInputRef}
-                className="visually-hidden"
-                id="resume-file"
-                type="file"
-                accept="application/pdf,.pdf"
-                disabled={isUploading}
-                onChange={(event) => selectFile(event.target.files?.[0])}
-              />
-              {file ? (
-                <div className="selected-file">
-                  <div className="file-icon"><Icon name="file" size={23} /></div>
-                  <div className="file-details">
-                    <strong title={file.name}>{file.name}</strong>
-                    <span>{formatFileSize(file.size)} <i /> Ready to analyze</span>
-                  </div>
-                  <button className="icon-button" type="button" onClick={clearFile} disabled={isUploading} aria-label="Remove selected file">
-                    <Icon name="close" size={18} />
-                  </button>
-                </div>
-              ) : (
-                <label className="dropzone-prompt" htmlFor="resume-file">
-                  <span className="upload-icon"><Icon name="upload" size={23} /></span>
-                  <span className="dropzone-title">Drop your resume here</span>
-                  <span className="dropzone-subtitle">or <span className="browse-link">browse files</span> from your device</span>
-                  <span className="file-limit">PDF only <i /> Up to 5 MB</span>
-                </label>
-              )}
-            </div>
-
-            {error && <div className="error-message" role="alert">{error}</div>}
-
-            <div className="upload-footer">
-              <div className="privacy-note"><Icon name="shield" size={17} /><span>Private by design<br /><small>Your file is processed in memory and not saved.</small></span></div>
-                <button className="analyze-button" type="submit" disabled={!file || isUploading}>
-                {isUploading ? <><span className="spinner" /> Reading resume</> : <>Find my keywords <Icon name="arrow" size={17} /></>}
-              </button>
-            </div>
-          </form>
-
-          <aside className="guide-card" id="how-it-works">
-            <div className="guide-icon"><Icon name="sparkle" size={20} /></div>
-            <div className="section-kicker">A thoughtful first pass</div>
-            <h2>More signal.<br />Less guesswork.</h2>
-            <p>We’ll scan your resume, then use its skills and your preferred SDE role to shape a five-question interview scored against a clear 20-point rubric.</p>
-            <div className="guide-divider" />
-            <div className="guide-steps">
-              <div><span>1</span><p><strong>Upload a PDF</strong><small>One file, up to 5 MB</small></p></div>
-              <div><span>2</span><p><strong>We read the text</strong><small>No file is stored</small></p></div>
-            <div><span>3</span><p><strong>See your keywords</strong><small>Ranked by frequency</small></p></div>
-            </div>
-          </aside>
-        </section>
-
-        <section className={`results-card${keywords ? " results-ready" : ""}`} aria-live="polite">
-          <div className="results-heading">
-            <div>
-              <div className="section-kicker">02 <span>·</span> Your keyword snapshot</div>
-              <h2>{keywords ? "The words that stand out" : "Your strengths, made visible"}</h2>
-            </div>
-            {keywords && <span className="result-count">{keywords.length} {keywords.length === 1 ? "keyword" : "keywords"} found</span>}
-          </div>
-
-          {isUploading ? (
-            <div className="results-empty"><div className="loading-orbit"><Icon name="sparkle" size={22} /></div><p>Finding the signal in your story…</p></div>
-          ) : keywords === null ? (
-            <div className="results-empty"><div className="empty-mark"><Icon name="sparkle" size={22} /></div><p>Your keyword snapshot will appear here after your resume is analyzed.</p></div>
-          ) : keywords.length === 0 ? (
-            <div className="results-empty"><div className="empty-mark"><Icon name="file" size={21} /></div><p>We couldn’t find any keywords in this resume. Try a PDF with selectable text.</p></div>
-          ) : (
-            <div className="keyword-list">
-              {keywords.map((item, index) => (
-                <div className="keyword-chip" key={`${item.keyword}-${index}`}>
-                  <span className="keyword-rank">{String(index + 1).padStart(2, "0")}</span>
-                  <span className="keyword-name">{item.keyword}</span>
-                  <span className="keyword-frequency">{item.count}<small>×</small></span>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="results-footnote"><span className="footnote-dot" /> A useful starting point, shaped by the words you use most.</div>
-        </section>
-
-        <footer className="page-footer"><span>Point Extractor <span className="brand-period">·</span> your experience, thoughtfully gathered</span><span>PDF resumes up to 5 MB</span></footer>
-      </main>
-    </div>
-  );
+  if (studio) return <InterviewChat keywords={keywords || []} role={role || field} options={{ field, jd, mode, intensity, profile, profileId }} onBack={() => setStudio(false)} />;
+  return <div className={`ninja ${dark ? "dark" : "light"}`}>
+    <header className="n-top"><a className="n-brand" href="/"><span className="n-mark">✳</span> Interview<span>Ninja</span></a><div className="n-right"><span className="n-status"><i/> PRIVATE PRACTICE STUDIO</span><button className="n-theme" onClick={() => setDark(!dark)} aria-label="Toggle color theme">{dark ? "☼" : "☾"}</button></div></header>
+    <main className="n-main"><section className="n-hero"><div><p className="n-eyebrow">CAREER PRACTICE, BUILT AROUND YOU</p><h1>Walk in ready.<br/><em>Show what you know.</em></h1><p className="n-lede">A thoughtful AI interview coach that understands your experience, your next move, and the work behind your resume.</p><div className="n-trust"><span>✦ Cross-domain coaching</span><span>◈ Five-question sessions</span><span>⌁ Actionable feedback</span></div></div><div className="n-orbit" aria-hidden="true"><div className="n-ring r1"/><div className="n-ring r2"/><div className="n-orbit-card"><small>YOUR NEXT INTERVIEW</small><strong>Clarity<br/>meets confidence.</strong><div className="n-bars"><i/><i/><i/><i/><i/></div><span>PERSONALIZED PRACTICE <b>↗</b></span></div><b className="n-orbit-dot">✳</b></div></section>
+    <div className="n-columns"><section className="n-panel"><div className="n-panel-head"><div><span className="n-step">01 / YOUR PROFILE</span><h2>Start with your story</h2></div><span className="n-pdf">PDF · 5 MB MAX</span></div>
+    <form onSubmit={analyze}><label className="n-upload" onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);choose(e.dataTransfer.files?.[0])}} data-drag={drag}>
+      <input ref={input} type="file" accept="application/pdf,.pdf" hidden onChange={e=>choose(e.target.files?.[0])}/><span className="n-upload-icon">↥</span><strong>{file ? file.name : "Drop your resume PDF here"}</strong><small>{file ? `${(file.size/1024).toFixed(0)} KB · ready to parse` : <>or <button type="button" onClick={()=>input.current?.click()}>browse files</button> · PDF only</>}</small>      <span className="n-local">⌑ PDF is parsed in memory; extracted profile signals are saved to your account</span>
+    </label><button className="n-primary" disabled={!canPractice||!file||busy}>{busy ? <><i className="n-spinner"/> Parsing resume…</> : keywords ? "Resume analyzed ✓" : "Analyze my resume　↗"}</button>{!canPractice && <p className="n-caption">This account is read-only. Candidate accounts can upload resumes and practice interviews.</p>}{error&&<p className="n-error" role="alert">{error}</p>}</form>
+    {profile && <div className="n-profile"><div className="n-panel-head"><div><span className="n-step">PROFILE SIGNALS</span><h3>Confirm your starting point</h3></div><span className="n-detected">● DETECTED</span></div><div className="n-profile-grid"><div><small>Likely field</small><b>{profile.domain}</b></div><div><small>Experience level</small><b>{profile.seniority}</b></div><div><small>Academic background</small><b>{profile.education}</b></div><div><small>Experience excerpt</small><b>{profile.experience}</b></div></div><small className="n-caption">Automated signals can be incomplete. Edit your target below to steer your session.</small></div>}
+    </section>
+    <aside className="n-panel n-calibrate"><div className="n-panel-head"><div><span className="n-step">02 / CALIBRATION</span><h2>Choose your next move</h2></div><span className="n-ai">✳ AI COACH</span></div><label className="n-label">TARGET FIELD<select value={field} onChange={e=>setField(e.target.value)}>{fields.map(x=><option key={x}>{x}</option>)}</select></label><label className="n-label">JOB ROLE<input value={role} onChange={e=>setRole(e.target.value)} placeholder="e.g. Product Analyst" maxLength={100}/></label><label className="n-label">JOB DESCRIPTION <span className="n-optional">OPTIONAL</span><textarea value={jd} onChange={e=>setJd(e.target.value)} maxLength={5000} placeholder="Paste a job description to focus questions on role requirements…" rows={3}/></label><div className="n-two"><label className="n-label">INTERVIEW MODE<select value={mode} onChange={e=>setMode(e.target.value)}>{modes.map(x=><option key={x}>{x}</option>)}</select></label><label className="n-label">INTENSITY<select value={intensity} onChange={e=>setIntensity(e.target.value)}>{["Warm-up","Balanced","Challenging"].map(x=><option key={x}>{x}</option>)}</select></label></div><button className="n-primary n-start" disabled={!canPractice||!keywords?.length||!role.trim()} onClick={()=>setStudio(true)}>Enter interview studio <span>↗</span></button><p className="n-disclaimer">AI coaching is for practice and education; scores are guidance, not hiring decisions.</p></aside></div>
+    <section className="n-bottom"><div><span className="n-step">YOUR RESUME, IN SIGNALS</span><h3>{keywords ? `${keywords.length} strengths surfaced` : "A clearer view of your experience"}</h3><p>Skills and themes extracted from your PDF give each question a more personal starting point.</p></div><div className="n-tags">{keywords?.length ? keywords.slice(0,14).map(k=><span key={k.keyword}>{k.keyword}<small> {k.count}×</small></span>) : <span className="n-placeholder">Your skill tags appear after analysis</span>}</div></section>
+    {account?.role === "admin" && <section className="n-bottom n-admin"><div><span className="n-step">ADMIN DIAGNOSTICS</span><h3>Recent account and system events</h3><p>Audit records exclude access codes, resume contents, and original filenames.</p>{adminError && <p className="n-error" role="alert">{adminError}</p>}</div><div className="n-admin-logs">{adminLogs.slice(0, 20).map((log, index) => <div key={`${log.timestamp}-${index}`}><strong>{log.event}</strong><span>{log.account || "system"} · {new Date(log.timestamp).toLocaleString()}</span><small>{log.result || log.detectedDomain || log.errorCode || ""}</small></div>)}</div></section>}
+    <footer className="n-footer"><span>INTERVIEWNINJA <i>·</i> PRACTICE WITH PURPOSE</span><span>Profile signals and session history are stored to your account. <button type="button" onClick={clearResumeData}>Delete saved resume profile</button> <button type="button" onClick={deleteAccountData}>Delete all my saved data</button></span></footer></main></div>;
 }

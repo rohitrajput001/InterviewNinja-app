@@ -10,7 +10,7 @@
     "server:dev": "nodemon --watch index.js --watch backend.js --watch .env --ext js index.js",
     "client:dev": "vite frontend --config frontend/vite.config.mjs --host 0.0.0.0 --port 5173",
     "build": "vite build frontend --config frontend/vite.config.mjs",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
@@ -23,6 +23,7 @@
     "langchain": "^1.6.11",
     "multer": "^2.5.0",
     "pdf-parse": "^2.4.5",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

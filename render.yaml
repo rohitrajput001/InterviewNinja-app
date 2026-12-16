@@ -16,6 +16,8 @@ services:
         sync: false
       - key: APP_ACCESS_USERS_JSON
         sync: false
+      - key: DATABASE_URL
+        sync: false
       - key: OPENAI_BASE_URL
         value: https://api.bluesminds.com/v1
       - key: OPENAI_MODEL

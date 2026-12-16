@@ -10,9 +10,10 @@ function getAccessAccounts() {
         return { error: "APP_ACCESS_USERS_JSON must be a JSON object of usernames and access codes." };
       }
 
-      const accounts = Object.entries(parsed).map(([username, password]) => ({
+      const accounts = Object.entries(parsed).map(([username, value]) => ({
         username: username.trim(),
-        password,
+        password: typeof value === "string" ? value : value?.password,
+        role: typeof value === "object" && value ? value.role : "candidate",
       }));
       const normalizedUsernames = accounts.map(({ username }) => username.toLowerCase());
       if (
@@ -23,7 +24,8 @@ function getAccessAccounts() {
           username.length > 64 ||
           /[\u0000-\u001f\u007f:]/.test(username) ||
           typeof password !== "string" ||
-          !password
+          !password ||
+          !["candidate", "mentor", "recruiter", "admin"].includes(accounts.find((item) => item.username === username)?.role)
         )
       ) {
         return { error: "APP_ACCESS_USERS_JSON contains an invalid account." };
@@ -37,7 +39,7 @@ function getAccessAccounts() {
 
   const legacyPassword = process.env.APP_ACCESS_PASSWORD;
   return legacyPassword
-    ? { accounts: [{ username: "interview", password: legacyPassword }] }
+    ? { accounts: [{ username: "interview", password: legacyPassword, role: "candidate" }] }
     : { accounts: [] };
 }
 
@@ -110,7 +112,7 @@ function createAccessGate() {
       timingSafeEqual(supplied, expected);
 
     if (account && passwordMatches) {
-      request.user = { username: account.username };
+      request.user = { username: account.username, role: account.role };
       if (request.method === "GET" && requestPath === "/") {
         logAuditEvent("login_success", { account: account.username });
       }

@@ -3,17 +3,75 @@ require("dotenv").config();
 const express = require("express");
 const multer = require("multer");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { PDFParse } = require("pdf-parse");
 const interviewBackend = require("./backend");
 const { createAccessGate } = require("./access-gate");
 const { logAuditEvent } = require("./audit-log");
+const config = require("./config");
+const {
+  deleteAccountData,
+  deleteResumeProfile,
+  initializeDataStore,
+  listAuditEvents,
+  listResumeProfiles,
+  saveResumeProfile,
+} = require("./data-store");
 
 const app = express();
-const port = Number(process.env.PORT) || 3000;
-const maxResumeSize = 5 * 1024 * 1024;
+const port = config.port;
+const maxResumeSize = config.maxResumeBytes;
 const frontendBuildDirectory = path.join(__dirname, "frontend", "dist");
 
 app.use(createAccessGate());
+app.get("/api/me", (request, response) => {
+  response.json({
+    account: request.user?.username || "local-dev",
+    role: request.user?.role || "candidate",
+  });
+});
+app.get("/api/admin/logs", async (request, response) => {
+  if (request.user?.role !== "admin") return response.status(403).json({ error: "Admin access required." });
+  try {
+    response.json({ logs: await listAuditEvents() });
+  } catch (error) {
+    console.error("[admin] Could not load audit events.", error);
+    response.status(503).json({ error: "Audit logs are temporarily unavailable." });
+  }
+});
+app.get("/api/resumes/profiles", async (request, response) => {
+  try {
+    const account = request.user?.username || "local-dev";
+    return response.json({ profiles: await listResumeProfiles(account) });
+  } catch (error) {
+    console.error("[resume] Could not load saved profiles.", error);
+    return response.status(503).json({ error: "Saved resume profiles are temporarily unavailable." });
+  }
+});
+app.delete("/api/resumes/profiles/:profileId", async (request, response) => {
+  try {
+    const account = request.user?.username || "local-dev";
+    const deleted = await deleteResumeProfile(request.params.profileId, account);
+    if (!deleted) return response.status(404).json({ error: "Resume profile not found." });
+    logAuditEvent("resume_profile_deleted", { account });
+    return response.status(204).end();
+  } catch (error) {
+    console.error("[resume] Could not delete saved profile.", error);
+    return response.status(503).json({ error: "Resume profile could not be deleted." });
+  }
+});
+app.delete("/api/account/data", async (request, response) => {
+  try {
+    const account = request.user?.username || "local-dev";
+    await deleteAccountData(account);
+    await interviewBackend.deleteOwnedSessions(account);
+    logAuditEvent("account_data_deleted", { account });
+    return response.status(204).end();
+  } catch (error) {
+    console.error("[account] Could not delete account data.", error);
+    return response.status(503).json({ error: "Account data could not be deleted." });
+  }
+});
 app.use(express.static(frontendBuildDirectory));
 app.use("/api/interview", interviewBackend);
 
@@ -255,6 +313,9 @@ app.get("/ping", (_request, response) => {
 });
 
 app.post("/api/resumes/keywords", (request, response) => {
+  if (request.user?.role && request.user.role !== "candidate") {
+    return response.status(403).json({ error: "Candidate access is required to upload a resume." });
+  }
   uploadResume(request, response, (uploadError) => {
     if (uploadError) {
       if (uploadError instanceof multer.MulterError) {
@@ -288,8 +349,9 @@ app.post("/api/resumes/keywords", (request, response) => {
       );
     }
 
+    const parseStartedAt = Date.now();
     parseResume(request.file.buffer)
-      .then((parsed) => {
+      .then(async (parsed) => {
         const text = parsed.text.trim();
         if (!text) {
           return sendResumeUploadResult(request, response, 422, {
@@ -298,23 +360,53 @@ app.post("/api/resumes/keywords", (request, response) => {
         }
 
         const keywords = extractKeywords(text);
+        const domainSignals = [
+          ["Software Engineering", /software|developer|engineer|javascript|python|java|react|api|cloud|database/i],
+          ["Data Science & AI", /data scientist|machine learning|analytics|statistic|pytorch|tensorflow|model/i],
+          ["Product Management", /product manager|product management|roadmap|product strategy|prd/i],
+          ["Design", /ux|ui\/ux|user research|figma|interaction design|product design/i],
+          ["Finance & Accounting", /accountant|finance|financial model|valuation|audit|accounting/i],
+          ["Marketing & Sales", /marketing|campaign|sales|revenue|customer acquisition|seo/i],
+          ["Healthcare", /clinical|patient|healthcare|nursing|medical|public health/i],
+          ["Core Engineering", /mechanical|electrical|civil engineer|manufacturing|autocad|solidworks/i],
+          ["Consulting & Operations", /consultant|operations|supply chain|process improvement|logistics/i],
+          ["Law & HR", /attorney|legal|human resources|recruiter|talent acquisition/i],
+        ];
+        const domain = domainSignals.map(([name, pattern]) => ({ name, score: (text.match(new RegExp(pattern.source, "gi")) || []).length }))
+          .sort((a, b) => b.score - a.score)[0];
+        const profile = { domain: domain?.score ? domain.name : "Generalist", seniority: /senior|lead|principal|director|years of experience/i.test(text) ? "Experienced" : "Early career", education: (text.match(/(?:bachelor|master|ph\.d\.|doctorate|b\.s\.|m\.s\.|mba|degree)[^\n]{0,80}/i) || [])[0] || "Not detected", experience: (text.match(/(?:experience|projects?)\s*[:\n][\s\S]{0,400}/i) || [])[0]?.slice(0, 400) || "Review resume for project details" };
+        const account = request.user?.username || "local-dev";
+        const profileId = randomUUID();
+        try {
+          await saveResumeProfile(profileId, account, { keywords, profile });
+        } catch (error) {
+          console.error("[resume] Could not persist extracted profile.", error);
+          return response.status(503).json({ error: "Resume analysis succeeded, but the profile could not be saved." });
+        }
         return sendResumeUploadResult(
           request,
           response,
           200,
-          { keywords },
+          { profileId, keywords, profile },
           true,
-          { keywordCount: keywords.length }
+          { keywordCount: keywords.length, detectedDomain: profile.domain, parseLatencyMs: Date.now() - parseStartedAt }
         );
       })
-      .catch(() => {
+      .catch((error) => {
         sendResumeUploadResult(request, response, 422, {
           error: "Unable to parse this PDF. Check that it is valid and not password-protected.",
-        });
+        }, false, { parseLatencyMs: Date.now() - parseStartedAt, errorCode: error?.name || "PDF_PARSE_ERROR" });
       });
   });
 });
 
-app.listen(port, "0.0.0.0", () => {
-  console.log(`Server is listening on port ${port}`);
-});
+initializeDataStore()
+  .then(() => {
+    app.listen(port, "0.0.0.0", () => {
+      console.log(`Server is listening on port ${port}`);
+    });
+  })
+  .catch((error) => {
+    console.error("[startup] Application could not start.", error);
+    process.exitCode = 1;
+  });
