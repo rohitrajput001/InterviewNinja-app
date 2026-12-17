@@ -17,8 +17,18 @@ services:
       - key: APP_ACCESS_USERS_JSON
         sync: false
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: interviewninja-db
+          property: connectionString
       - key: OPENAI_BASE_URL
         value: https://api.bluesminds.com/v1
       - key: OPENAI_MODEL
         value: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+
+databases:
+  - name: interviewninja-db
+    databaseName: interviewninja
+    user: interviewninja
+    region: oregon
+    plan: free
+    ipAllowList: []
