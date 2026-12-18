@@ -1,32 +1,43 @@
 import { useEffect, useRef, useState } from "react";
+import axios from "axios";
 import InterviewChat from "./InterviewChat.jsx";
 
 const fields = ["Software Engineering", "Data Science & AI", "Product Management", "UI/UX Design", "Finance & Accounting", "Consulting", "Marketing", "Sales", "Operations", "Healthcare", "Mechanical Engineering", "Electrical Engineering", "Civil Engineering", "Law", "Human Resources", "Other"];
 const modes = ["Full Mixed Loop", "Technical / Domain Deep-Dive", "Problem-Solving Sprint", "Behavioral & Leadership", "Rapid-Fire Warmup"];
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 
-export default function App() {
+export function InterviewWorkspace({ account, onLogout }) {
   const input = useRef(null);
   const [file, setFile] = useState(null), [drag, setDrag] = useState(false), [busy, setBusy] = useState(false);
   const [keywords, setKeywords] = useState(null), [profile, setProfile] = useState(null), [profileId, setProfileId] = useState(""), [error, setError] = useState("");
   const [role, setRole] = useState(""), [field, setField] = useState(""), [jd, setJd] = useState(""), [mode, setMode] = useState(modes[0]), [intensity, setIntensity] = useState("Balanced"), [dark, setDark] = useState(true), [studio, setStudio] = useState(false);
-  const [account, setAccount] = useState(null), [adminLogs, setAdminLogs] = useState([]), [adminError, setAdminError] = useState("");
+  const [adminLogs, setAdminLogs] = useState([]), [adminError, setAdminError] = useState("");
   const canPractice = !account || account.role === "candidate";
   useEffect(() => {
-    fetch("/api/me")
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Could not load account information.");
-        const data = await response.json();
-        setAccount(data);
-        if (data.role === "admin") {
-          const logsResponse = await fetch("/api/admin/logs");
-          if (!logsResponse.ok) throw new Error("Admin logs are unavailable.");
-          const logsData = await logsResponse.json();
-          setAdminLogs(logsData.logs || []);
-        }
-      })
-      .catch((loadError) => setAdminError(loadError.message));
-  }, []);
+    let active = true;
+    async function loadAdminLogs() {
+      if (account?.role !== "admin") return;
+      try {
+        const response = await axios.get("/api/admin/logs", { withCredentials: true });
+        if (active) setAdminLogs(response.data.logs || []);
+      } catch (loadError) {
+        if (active) setAdminError(loadError.response?.data?.error || loadError.message || "Admin logs are unavailable.");
+      }
+    }
+
+    loadAdminLogs();
+    return () => { active = false; };
+  }, [account]);
+  async function logout() {
+    try {
+      await onLogout();
+      setStudio(false); setFile(null); setKeywords(null); setProfile(null); setProfileId("");
+      sessionStorage.removeItem("folio-interview-session");
+      if (input.current) input.current.value = "";
+    } catch (logoutError) {
+      setError(logoutError.response?.data?.error || "Could not sign out. Please try again.");
+    }
+  }
   function choose(f) { setError(""); if (!f) return; if (!/\.pdf$/i.test(f.name) || f.type && f.type !== "application/pdf") return setError("Choose a PDF resume."); if (f.size > MAX_FILE_SIZE) return setError("PDFs must be 5 MB or smaller."); setFile(f); setKeywords(null); setProfile(null); }
   async function analyze(e) { e.preventDefault(); if (!file || busy) return; setBusy(true); setError(""); const fd = new FormData(); fd.append("resume", file); try { const r = await fetch("/api/resumes/keywords", { method: "POST", body: fd }); const d = await r.json(); if (!r.ok) throw Error(d.error || "Resume analysis failed."); setKeywords(d.keywords || []); setProfile(d.profile || { domain: "Generalist", seniority: "Not detected", education: "Not detected", experience: "Review your resume" }); setProfileId(d.profileId || ""); setField((v) => v || d.profile?.domain || "Software Engineering"); setRole((v) => v || (d.profile?.domain === "Software Engineering" ? "Software Engineer" : d.profile?.domain || "Candidate")); } catch (err) { setError(err.message || "Could not analyze the PDF."); } finally { setBusy(false); } }
   async function clearResumeData() {
@@ -63,7 +74,7 @@ export default function App() {
   }
   if (studio) return <InterviewChat keywords={keywords || []} role={role || field} options={{ field, jd, mode, intensity, profile, profileId }} onBack={() => setStudio(false)} />;
   return <div className={`ninja ${dark ? "dark" : "light"}`}>
-    <header className="n-top"><a className="n-brand" href="/"><span className="n-mark">✳</span> Interview<span>Ninja</span></a><div className="n-right"><span className="n-status"><i/> PRIVATE PRACTICE STUDIO</span><button className="n-theme" onClick={() => setDark(!dark)} aria-label="Toggle color theme">{dark ? "☼" : "☾"}</button></div></header>
+    <header className="n-top"><a className="n-brand" href="/"><span className="n-mark">✳</span> Interview<span>Ninja</span></a><div className="n-right"><span className="n-status"><i/> PRIVATE PRACTICE STUDIO</span><span className="n-account">{account.username}</span><button className="n-signout" onClick={logout}>Sign out</button><button className="n-theme" onClick={() => setDark(!dark)} aria-label="Toggle color theme">{dark ? "☼" : "☾"}</button></div></header>
     <main className="n-main"><section className="n-hero"><div><p className="n-eyebrow">CAREER PRACTICE, BUILT AROUND YOU</p><h1>Walk in ready.<br/><em>Show what you know.</em></h1><p className="n-lede">A thoughtful AI interview coach that understands your experience, your next move, and the work behind your resume.</p><div className="n-trust"><span>✦ Cross-domain coaching</span><span>◈ Five-question sessions</span><span>⌁ Actionable feedback</span></div></div><div className="n-orbit" aria-hidden="true"><div className="n-ring r1"/><div className="n-ring r2"/><div className="n-orbit-card"><small>YOUR NEXT INTERVIEW</small><strong>Clarity<br/>meets confidence.</strong><div className="n-bars"><i/><i/><i/><i/><i/></div><span>PERSONALIZED PRACTICE <b>↗</b></span></div><b className="n-orbit-dot">✳</b></div></section>
     <div className="n-columns"><section className="n-panel"><div className="n-panel-head"><div><span className="n-step">01 / YOUR PROFILE</span><h2>Start with your story</h2></div><span className="n-pdf">PDF · 5 MB MAX</span></div>
     <form onSubmit={analyze}><label className="n-upload" onDragOver={e=>{e.preventDefault();setDrag(true)}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);choose(e.dataTransfer.files?.[0])}} data-drag={drag}>

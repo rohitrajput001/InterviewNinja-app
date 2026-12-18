@@ -10,7 +10,8 @@
     "server:dev": "nodemon --watch index.js --watch backend.js --watch .env --ext js index.js",
     "client:dev": "vite frontend --config frontend/vite.config.mjs --host 127.0.0.1 --port 5173",
     "build": "vite build frontend --config frontend/vite.config.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "test:e2e": "npm run build && playwright test --config playwright.config.js"
   },
   "keywords": [],
   "author": "",
@@ -18,16 +19,24 @@
   "type": "commonjs",
   "dependencies": {
     "@langchain/openai": "^1.8.6",
+    "axios": "^1.22.0",
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.6",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
     "langchain": "^1.6.11",
     "multer": "^2.5.0",
     "pdf-parse": "^2.4.5",
     "pg": "^8.23.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@vitejs/plugin-react": "^6.3.1",
     "concurrently": "^10.1.0",
     "nodemon": "^3.1.14",
