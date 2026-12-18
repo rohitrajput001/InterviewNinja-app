@@ -402,7 +402,7 @@ app.post("/api/resumes/keywords", (request, response) => {
 
 initializeDataStore()
   .then(() => {
-    app.listen(port, "0.0.0.0", () => {
+    app.listen(port, "127.0.0.1", () => {
       console.log(`Server is listening on port ${port}`);
     });
   })
