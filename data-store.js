@@ -1,9 +1,27 @@
 const { Pool } = require("pg");
 
 let pool;
+const users = new Map();
 const profiles = new Map();
 const interviewSessions = new Map();
 const auditEvents = [];
+const communityProfiles = new Map();
+const communityPosts = new Map();
+const communityLikes = new Set();
+const communityComments = new Map();
+const communityFollows = new Set();
+
+function communityPairKey(left, right) {
+  return `${left}\0${right}`;
+}
+
+function publicCommunityProfile(user, profile = {}) {
+  return {
+    username: user.username,
+    displayName: profile.displayName || user.username,
+    bio: profile.bio || "",
+  };
+}
 
 function isPersistent() {
   return Boolean(pool);
@@ -49,6 +67,65 @@ async function initializeDataStore() {
       );
       CREATE INDEX IF NOT EXISTS audit_events_created_idx
         ON audit_events (created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS app_users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        email TEXT NOT NULL,
+        mobile TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS app_users_username_unique_idx
+        ON app_users (LOWER(username));
+      CREATE UNIQUE INDEX IF NOT EXISTS app_users_email_unique_idx
+        ON app_users (LOWER(email));
+      CREATE UNIQUE INDEX IF NOT EXISTS app_users_mobile_unique_idx
+        ON app_users (mobile);
+
+      CREATE TABLE IF NOT EXISTS community_profiles (
+        user_id TEXT PRIMARY KEY REFERENCES app_users(id) ON DELETE CASCADE,
+        display_name VARCHAR(50) NOT NULL DEFAULT '',
+        bio VARCHAR(160) NOT NULL DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS community_posts (
+        id TEXT PRIMARY KEY,
+        author_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+        content VARCHAR(2000) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS community_posts_created_idx
+        ON community_posts (created_at DESC);
+      CREATE INDEX IF NOT EXISTS community_posts_author_created_idx
+        ON community_posts (author_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS community_likes (
+        post_id TEXT NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (post_id, user_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS community_comments (
+        id TEXT PRIMARY KEY,
+        post_id TEXT NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
+        author_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+        content VARCHAR(500) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS community_comments_post_created_idx
+        ON community_comments (post_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS community_follows (
+        follower_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+        followed_id TEXT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (follower_id, followed_id),
+        CHECK (follower_id <> followed_id)
+      );
+      CREATE INDEX IF NOT EXISTS community_follows_followed_idx
+        ON community_follows (followed_id);
     `);
     await pool.query("SELECT 1");
     console.info("[storage] PostgreSQL is ready.");
@@ -57,6 +134,69 @@ async function initializeDataStore() {
     pool = undefined;
     throw new Error(`Could not initialize PostgreSQL storage: ${error.message}`);
   }
+}
+
+async function createUser(user) {
+  if (!pool) {
+    const duplicate = [...users.values()].some((record) =>
+      record.username.toLowerCase() === user.username.toLowerCase() ||
+      record.email.toLowerCase() === user.email.toLowerCase() ||
+      record.mobile === user.mobile
+    );
+    if (duplicate) {
+      const error = new Error("An account already uses one of these details.");
+      error.code = "USER_EXISTS";
+      throw error;
+    }
+
+    const record = { ...user, createdAt: new Date().toISOString() };
+    users.set(record.id, record);
+    return record;
+  }
+
+  const result = await pool.query(
+    `INSERT INTO app_users (id, username, email, mobile, password_hash)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id, username, email, mobile, password_hash, created_at`,
+    [user.id, user.username, user.email, user.mobile, user.passwordHash]
+  );
+  const row = result.rows[0];
+  return {
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    mobile: row.mobile,
+    passwordHash: row.password_hash,
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
+async function findUserByIdentifier(identifier) {
+  const normalized = identifier.trim().toLowerCase();
+  if (!pool) {
+    return [...users.values()].find((user) =>
+      user.username.toLowerCase() === normalized ||
+      user.email.toLowerCase() === normalized ||
+      user.mobile === identifier
+    ) || null;
+  }
+
+  const result = await pool.query(
+    `SELECT id, username, email, mobile, password_hash, created_at
+     FROM app_users
+     WHERE LOWER(username) = $1 OR LOWER(email) = $1 OR mobile = $2
+     LIMIT 1`,
+    [normalized, identifier]
+  );
+  const row = result.rows[0];
+  return row ? {
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    mobile: row.mobile,
+    passwordHash: row.password_hash,
+    createdAt: row.created_at.toISOString(),
+  } : null;
 }
 
 async function saveResumeProfile(id, account, profile) {
@@ -215,16 +355,398 @@ async function listAuditEvents(limit = 200) {
   }));
 }
 
+async function createCommunityPost(id, authorId, content) {
+  const createdAt = new Date().toISOString();
+  if (!pool) {
+    const user = users.get(authorId);
+    if (!user) return null;
+    const post = { id, authorId, content, createdAt };
+    communityPosts.set(id, post);
+    return {
+      ...post,
+      author: publicCommunityProfile(user, communityProfiles.get(authorId)),
+      likesCount: 0,
+      commentsCount: 0,
+      likedByViewer: false,
+    };
+  }
+
+  const result = await pool.query(
+    `INSERT INTO community_posts (id, author_id, content)
+     VALUES ($1, $2, $3)
+     RETURNING id, author_id, content, created_at`,
+    [id, authorId, content]
+  );
+  const row = result.rows[0];
+  const userResult = await pool.query(
+    `SELECT u.username, COALESCE(NULLIF(cp.display_name, ''), u.username) AS display_name,
+            COALESCE(cp.bio, '') AS bio
+     FROM app_users u LEFT JOIN community_profiles cp ON cp.user_id = u.id
+     WHERE u.id = $1`,
+    [authorId]
+  );
+  const author = userResult.rows[0];
+  return {
+    id: row.id,
+    content: row.content,
+    createdAt: row.created_at.toISOString(),
+    author: { username: author.username, displayName: author.display_name, bio: author.bio },
+    likesCount: 0,
+    commentsCount: 0,
+    likedByViewer: false,
+  };
+}
+
+async function listCommunityPosts(viewerId, scope, limit = 50) {
+  const boundedLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
+  if (!pool) {
+    const followedIds = new Set(
+      [...communityFollows]
+        .filter((pair) => pair.startsWith(`${viewerId}\0`))
+        .map((pair) => pair.slice(viewerId.length + 1))
+    );
+    return [...communityPosts.values()]
+      .filter((post) => scope === "explore" || post.authorId === viewerId || followedIds.has(post.authorId))
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+      .slice(0, boundedLimit)
+      .map((post) => {
+        const user = users.get(post.authorId);
+        const likes = [...communityLikes].filter((pair) => pair.endsWith(`\0${post.id}`));
+        const commentsCount = [...communityComments.values()].filter((comment) => comment.postId === post.id).length;
+        return {
+          id: post.id,
+          content: post.content,
+          createdAt: post.createdAt,
+          author: publicCommunityProfile(user, communityProfiles.get(post.authorId)),
+          likesCount: likes.length,
+          commentsCount,
+          likedByViewer: communityLikes.has(communityPairKey(viewerId, post.id)),
+        };
+      });
+  }
+
+  const result = await pool.query(
+    `SELECT p.id, p.content, p.created_at, u.username,
+            COALESCE(NULLIF(cp.display_name, ''), u.username) AS display_name,
+            COALESCE(cp.bio, '') AS bio,
+            (SELECT COUNT(*) FROM community_likes l WHERE l.post_id = p.id)::int AS likes_count,
+            (SELECT COUNT(*) FROM community_comments c WHERE c.post_id = p.id)::int AS comments_count,
+            EXISTS (
+              SELECT 1 FROM community_likes l
+              WHERE l.post_id = p.id AND l.user_id = $1
+            ) AS liked_by_viewer
+     FROM community_posts p
+     JOIN app_users u ON u.id = p.author_id
+     LEFT JOIN community_profiles cp ON cp.user_id = u.id
+     WHERE $2::boolean OR p.author_id = $1 OR EXISTS (
+       SELECT 1 FROM community_follows f
+       WHERE f.follower_id = $1 AND f.followed_id = p.author_id
+     )
+     ORDER BY p.created_at DESC
+     LIMIT $3`,
+    [viewerId, scope === "explore", boundedLimit]
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    content: row.content,
+    createdAt: row.created_at.toISOString(),
+    author: { username: row.username, displayName: row.display_name, bio: row.bio },
+    likesCount: row.likes_count,
+    commentsCount: row.comments_count,
+    likedByViewer: row.liked_by_viewer,
+  }));
+}
+
+async function findCommunityPost(postId) {
+  if (!pool) return communityPosts.get(postId) || null;
+  const result = await pool.query(
+    "SELECT id, author_id, content, created_at FROM community_posts WHERE id = $1",
+    [postId]
+  );
+  const row = result.rows[0];
+  return row ? {
+    id: row.id,
+    authorId: row.author_id,
+    content: row.content,
+    createdAt: row.created_at.toISOString(),
+  } : null;
+}
+
+async function deleteCommunityPost(postId, authorId) {
+  if (!pool) {
+    const post = communityPosts.get(postId);
+    if (!post) return "missing";
+    if (post.authorId !== authorId) return "forbidden";
+    communityPosts.delete(postId);
+    for (const pair of communityLikes) {
+      if (pair.endsWith(`\0${postId}`)) communityLikes.delete(pair);
+    }
+    for (const [id, comment] of communityComments) {
+      if (comment.postId === postId) communityComments.delete(id);
+    }
+    return "deleted";
+  }
+  const result = await pool.query(
+    "DELETE FROM community_posts WHERE id = $1 AND author_id = $2 RETURNING id",
+    [postId, authorId]
+  );
+  if (result.rowCount) return "deleted";
+  const existing = await pool.query("SELECT id FROM community_posts WHERE id = $1", [postId]);
+  return existing.rowCount ? "forbidden" : "missing";
+}
+
+async function setCommunityLike(postId, userId, liked) {
+  if (!pool) {
+    const key = communityPairKey(userId, postId);
+    if (liked) communityLikes.add(key);
+    else communityLikes.delete(key);
+    return;
+  }
+  if (liked) {
+    await pool.query(
+      `INSERT INTO community_likes (post_id, user_id)
+       VALUES ($1, $2) ON CONFLICT (post_id, user_id) DO NOTHING`,
+      [postId, userId]
+    );
+  } else {
+    await pool.query("DELETE FROM community_likes WHERE post_id = $1 AND user_id = $2", [postId, userId]);
+  }
+}
+
+async function listCommunityComments(postId) {
+  if (!pool) {
+    return [...communityComments.values()]
+      .filter((comment) => comment.postId === postId)
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+      .map((comment) => ({
+        id: comment.id,
+        content: comment.content,
+        createdAt: comment.createdAt,
+        author: publicCommunityProfile(users.get(comment.authorId), communityProfiles.get(comment.authorId)),
+      }));
+  }
+  const result = await pool.query(
+    `SELECT c.id, c.content, c.created_at, u.username,
+            COALESCE(NULLIF(cp.display_name, ''), u.username) AS display_name,
+            COALESCE(cp.bio, '') AS bio
+     FROM community_comments c
+     JOIN app_users u ON u.id = c.author_id
+     LEFT JOIN community_profiles cp ON cp.user_id = u.id
+     WHERE c.post_id = $1
+     ORDER BY c.created_at`,
+    [postId]
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    content: row.content,
+    createdAt: row.created_at.toISOString(),
+    author: { username: row.username, displayName: row.display_name, bio: row.bio },
+  }));
+}
+
+async function createCommunityComment(id, postId, authorId, content) {
+  const createdAt = new Date().toISOString();
+  if (!pool) {
+    const user = users.get(authorId);
+    if (!user) return null;
+    const comment = { id, postId, authorId, content, createdAt };
+    communityComments.set(id, comment);
+    return {
+      id,
+      content,
+      createdAt,
+      author: publicCommunityProfile(user, communityProfiles.get(authorId)),
+    };
+  }
+  const result = await pool.query(
+    `INSERT INTO community_comments (id, post_id, author_id, content)
+     VALUES ($1, $2, $3, $4)
+     RETURNING id, content, created_at`,
+    [id, postId, authorId, content]
+  );
+  const userResult = await pool.query(
+    `SELECT u.username, COALESCE(NULLIF(cp.display_name, ''), u.username) AS display_name,
+            COALESCE(cp.bio, '') AS bio
+     FROM app_users u LEFT JOIN community_profiles cp ON cp.user_id = u.id
+     WHERE u.id = $1`,
+    [authorId]
+  );
+  const row = result.rows[0];
+  const author = userResult.rows[0];
+  return {
+    id: row.id,
+    content: row.content,
+    createdAt: row.created_at.toISOString(),
+    author: { username: author.username, displayName: author.display_name, bio: author.bio },
+  };
+}
+
+async function deleteCommunityComment(commentId, authorId) {
+  if (!pool) {
+    const comment = communityComments.get(commentId);
+    if (!comment) return "missing";
+    if (comment.authorId !== authorId) return "forbidden";
+    communityComments.delete(commentId);
+    return "deleted";
+  }
+  const result = await pool.query(
+    "DELETE FROM community_comments WHERE id = $1 AND author_id = $2 RETURNING id",
+    [commentId, authorId]
+  );
+  if (result.rowCount) return "deleted";
+  const existing = await pool.query("SELECT id FROM community_comments WHERE id = $1", [commentId]);
+  return existing.rowCount ? "forbidden" : "missing";
+}
+
+async function findCommunityUserByUsername(username) {
+  const normalized = username.toLowerCase();
+  if (!pool) {
+    return [...users.values()].find((user) => user.username.toLowerCase() === normalized) || null;
+  }
+  const result = await pool.query(
+    "SELECT id, username FROM app_users WHERE LOWER(username) = $1 LIMIT 1",
+    [normalized]
+  );
+  return result.rows[0] ? { id: result.rows[0].id, username: result.rows[0].username } : null;
+}
+
+async function updateCommunityProfile(userId, displayName, bio) {
+  if (!pool) {
+    if (!users.has(userId)) return null;
+    communityProfiles.set(userId, { displayName, bio });
+    return getCommunityProfileById(userId, userId);
+  }
+  await pool.query(
+    `INSERT INTO community_profiles (user_id, display_name, bio)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (user_id) DO UPDATE SET
+       display_name = EXCLUDED.display_name,
+       bio = EXCLUDED.bio`,
+    [userId, displayName, bio]
+  );
+  const userResult = await pool.query(
+    "SELECT username FROM app_users WHERE id = $1",
+    [userId]
+  );
+  if (!userResult.rowCount) return null;
+  return getCommunityProfileById(userId, userId);
+}
+
+async function getCommunityProfileById(userId, viewerId) {
+  if (!pool) {
+    const user = users.get(userId);
+    if (!user) return null;
+    return buildCommunityProfile(user, communityProfiles.get(userId), viewerId);
+  }
+  return getCommunityProfileQuery("u.id = $1", [userId, viewerId]);
+}
+
+async function getCommunityProfileByUsername(username, viewerId) {
+  if (!pool) {
+    const user = [...users.values()].find((record) => record.username.toLowerCase() === username.toLowerCase());
+    if (!user) return null;
+    return buildCommunityProfile(user, communityProfiles.get(user.id), viewerId);
+  }
+  return getCommunityProfileQuery("LOWER(u.username) = LOWER($1)", [username, viewerId]);
+}
+
+function buildCommunityProfile(user, profile = {}, viewerId) {
+  let followersCount = 0;
+  let followingCount = 0;
+  let postsCount = 0;
+  for (const pair of communityFollows) {
+    const [followerId, followedId] = pair.split("\0");
+    if (followedId === user.id) followersCount += 1;
+    if (followerId === user.id) followingCount += 1;
+  }
+  for (const post of communityPosts.values()) {
+    if (post.authorId === user.id) postsCount += 1;
+  }
+  return {
+    ...publicCommunityProfile(user, profile),
+    followersCount,
+    followingCount,
+    postsCount,
+    viewerFollows: communityFollows.has(communityPairKey(viewerId, user.id)),
+  };
+}
+
+async function getCommunityProfileQuery(whereClause, values) {
+  const result = await pool.query(
+    `SELECT u.id, u.username,
+            COALESCE(NULLIF(cp.display_name, ''), u.username) AS display_name,
+            COALESCE(cp.bio, '') AS bio,
+            (SELECT COUNT(*) FROM community_follows f WHERE f.followed_id = u.id)::int AS followers_count,
+            (SELECT COUNT(*) FROM community_follows f WHERE f.follower_id = u.id)::int AS following_count,
+            (SELECT COUNT(*) FROM community_posts p WHERE p.author_id = u.id)::int AS posts_count,
+            EXISTS (
+              SELECT 1 FROM community_follows f
+              WHERE f.follower_id = $2 AND f.followed_id = u.id
+            ) AS viewer_follows
+     FROM app_users u
+     LEFT JOIN community_profiles cp ON cp.user_id = u.id
+     WHERE ${whereClause}
+     LIMIT 1`,
+    values
+  );
+  const row = result.rows[0];
+  return row ? {
+    username: row.username,
+    displayName: row.display_name,
+    bio: row.bio,
+    followersCount: row.followers_count,
+    followingCount: row.following_count,
+    postsCount: row.posts_count,
+    viewerFollows: row.viewer_follows,
+  } : null;
+}
+
+async function setCommunityFollow(followerId, followedId, following) {
+  if (!pool) {
+    const key = communityPairKey(followerId, followedId);
+    if (following) communityFollows.add(key);
+    else communityFollows.delete(key);
+    return;
+  }
+  if (following) {
+    await pool.query(
+      `INSERT INTO community_follows (follower_id, followed_id)
+       VALUES ($1, $2) ON CONFLICT (follower_id, followed_id) DO NOTHING`,
+      [followerId, followedId]
+    );
+  } else {
+    await pool.query(
+      "DELETE FROM community_follows WHERE follower_id = $1 AND followed_id = $2",
+      [followerId, followedId]
+    );
+  }
+}
+
 module.exports = {
+  createUser,
+  createCommunityComment,
+  createCommunityPost,
   deleteAccountData,
+  deleteCommunityComment,
+  deleteCommunityPost,
   deleteInterviewSession,
   deleteResumeProfile,
+  findCommunityPost,
+  findCommunityUserByUsername,
+  getCommunityProfileById,
+  getCommunityProfileByUsername,
   initializeDataStore,
   isPersistent,
+  listCommunityComments,
+  listCommunityPosts,
   listAuditEvents,
   listInterviewSessions,
   listResumeProfiles,
+  findUserByIdentifier,
   loadInterviewSession,
+  setCommunityFollow,
+  setCommunityLike,
+  updateCommunityProfile,
   saveAuditEvent,
   saveInterviewSession,
   saveResumeProfile,

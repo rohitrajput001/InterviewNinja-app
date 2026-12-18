@@ -2,13 +2,18 @@ require("dotenv").config();
 
 const express = require("express");
 const multer = require("multer");
+const cors = require("cors");
+const helmet = require("helmet");
+const { rateLimit } = require("express-rate-limit");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { PDFParse } = require("pdf-parse");
 const interviewBackend = require("./backend");
-const { createAccessGate } = require("./access-gate");
+const { createAuthMiddleware, createAuthRouter, getJwtSecret } = require("./auth");
+const { createCommunityRouter } = require("./community-api");
 const { logAuditEvent } = require("./audit-log");
 const config = require("./config");
+const dataStore = require("./data-store");
 const {
   deleteAccountData,
   deleteResumeProfile,
@@ -22,13 +27,47 @@ const app = express();
 const port = config.port;
 const maxResumeSize = config.maxResumeBytes;
 const frontendBuildDirectory = path.join(__dirname, "frontend", "dist");
+const allowedOrigins = new Set(
+  (process.env.CORS_ORIGINS ||
+    "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3000,http://localhost:3000")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+);
+const jwtSecret = getJwtSecret();
 
-app.use(createAccessGate());
+app.use(helmet());
+app.use((request, response, next) => {
+  const origin = request.get("Origin");
+  if (origin && !allowedOrigins.has(origin)) {
+    return response.status(403).json({ error: "This origin is not allowed." });
+  }
+  return next();
+});
+app.use(cors({
+  origin(origin, callback) {
+    callback(null, origin && allowedOrigins.has(origin) ? origin : false);
+  },
+  credentials: true,
+}));
+app.use(express.json({ limit: "100kb" }));
+app.get("/ping", (_request, response) => response.json({ status: "ok", message: "Server is live" }));
+app.use("/api", rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many requests. Try again later." },
+}));
+app.use("/api/auth", createAuthRouter({
+  store: dataStore,
+  secret: jwtSecret,
+  secureCookies: process.env.NODE_ENV === "production",
+}));
+app.use("/api", createAuthMiddleware(jwtSecret));
+app.use("/api/community", createCommunityRouter(dataStore));
 app.get("/api/me", (request, response) => {
-  response.json({
-    account: request.user?.username || "local-dev",
-    role: request.user?.role || "candidate",
-  });
+  response.json({ ...request.user, account: request.user.username });
 });
 app.get("/api/admin/logs", async (request, response) => {
   if (request.user?.role !== "admin") return response.status(403).json({ error: "Admin access required." });
