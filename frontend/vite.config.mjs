@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
 dotenv.config({ path: fileURLToPath(new URL("../.env", import.meta.url)) });
+const apiPort = Number(process.env.PORT) || 3000;
 
 export default defineConfig({
   plugins: [react()],
@@ -12,8 +13,8 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      "/api": "http://127.0.0.1:3000",
-      "/ping": "http://127.0.0.1:3000",
+      "/api": `http://127.0.0.1:${apiPort}`,
+      "/ping": `http://127.0.0.1:${apiPort}`,
     },
   },
 });

@@ -111,7 +111,7 @@ app.delete("/api/account/data", async (request, response) => {
     return response.status(503).json({ error: "Account data could not be deleted." });
   }
 });
-app.use(express.static(frontendBuildDirectory));
+app.use(express.static(frontendBuildDirectory, { redirect: false }));
 app.use("/api/interview", interviewBackend);
 
 class UnsupportedFileTypeError extends Error {}
@@ -234,119 +234,6 @@ async function parseResume(buffer) {
   }
 }
 
-app.get("/", (_request, response) => {
-  response.type("html").send(`<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Resume keyword extractor</title>
-    <style>
-      body { font: 16px system-ui, sans-serif; max-width: 44rem; margin: 10vh auto; padding: 0 1.25rem; color: #172033; background: #f6f8fb; }
-      main { border: 1px solid #dbe2ea; border-radius: 16px; padding: 2rem; background: #fff; box-shadow: 0 12px 32px rgb(23 32 51 / 8%); }
-      h1 { margin: 0 0 .5rem; }
-      p { line-height: 1.5; }
-      label { display: block; margin: 1.5rem 0 .5rem; font-weight: 600; }
-      input { display: block; width: 100%; box-sizing: border-box; padding: .8rem; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
-      button { margin-top: 1rem; padding: .75rem 1rem; border: 0; border-radius: 8px; background: #2457d6; color: white; font: inherit; font-weight: 600; cursor: pointer; }
-      button:disabled { opacity: .6; cursor: wait; }
-      #status { min-height: 1.5rem; }
-      #status.error { color: #b42318; }
-      #status.success { color: #147d4a; }
-      #keywords { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .5rem; padding: 0; list-style: none; }
-      #keywords li { display: flex; justify-content: space-between; gap: 1rem; padding: .65rem .8rem; border: 1px solid #dbe2ea; border-radius: 8px; }
-      #keywords li span:last-child { color: #526078; }
-      .hint { color: #526078; font-size: .9rem; }
-    </style>
-  </head>
-  <body>
-    <main>
-      <h1>Resume keyword extractor</h1>
-      <p>Upload a PDF resume to extract its most frequent skills and keywords.</p>
-      <form id="resume-form">
-        <label for="resume">Choose a PDF resume</label>
-        <input id="resume" name="resume" type="file" accept=".pdf,application/pdf" required>
-        <p class="hint">Maximum file size: 5 MB. Scanned image-only PDFs are not supported.</p>
-        <button id="submit-button" type="submit">Extract keywords</button>
-      </form>
-      <p id="status" role="status" aria-live="polite"></p>
-      <section id="results" aria-labelledby="results-heading" hidden>
-        <h2 id="results-heading">Extracted keywords</h2>
-        <ul id="keywords"></ul>
-      </section>
-    </main>
-    <script>
-      const form = document.querySelector("#resume-form");
-      const fileInput = document.querySelector("#resume");
-      const submitButton = document.querySelector("#submit-button");
-      const status = document.querySelector("#status");
-      const results = document.querySelector("#results");
-      const keywordList = document.querySelector("#keywords");
-
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const file = fileInput.files[0];
-        if (!file) return;
-
-        const formData = new FormData();
-        formData.append("resume", file);
-        submitButton.disabled = true;
-        status.className = "";
-        status.textContent = "Analyzing resume…";
-        results.hidden = true;
-        keywordList.replaceChildren();
-
-        try {
-          const response = await fetch("/api/resumes/keywords", {
-            method: "POST",
-            body: formData,
-          });
-          let data;
-          try {
-            data = await response.json();
-          } catch {
-            throw new Error("The server returned an invalid response.");
-          }
-
-          if (!response.ok) {
-            throw new Error(data.error || "Resume analysis failed.");
-          }
-          if (
-            !Array.isArray(data.keywords) ||
-            !data.keywords.every(
-              (item) =>
-                typeof item.keyword === "string" &&
-                typeof item.count === "number"
-            )
-          ) {
-            throw new Error("The server returned an invalid keyword list.");
-          }
-
-          for (const item of data.keywords) {
-            const row = document.createElement("li");
-            const name = document.createElement("span");
-            const count = document.createElement("span");
-            name.textContent = item.keyword;
-            count.textContent = String(item.count);
-            row.append(name, count);
-            keywordList.append(row);
-          }
-          results.hidden = false;
-          status.className = "success";
-          status.textContent = "Found " + data.keywords.length + " keywords.";
-        } catch (error) {
-          status.className = "error";
-          status.textContent =
-            error instanceof Error ? error.message : "Resume analysis failed.";
-        } finally {
-          submitButton.disabled = false;
-        }
-      });
-    </script>
-  </body>
-</html>`);
-});
-
 app.get("/ping", (_request, response) => {
   response.status(200).json({ status: "ok", message: "Server is live" });
 });
@@ -439,13 +326,36 @@ app.post("/api/resumes/keywords", (request, response) => {
   });
 });
 
-initializeDataStore()
-  .then(() => {
-    app.listen(port, "127.0.0.1", () => {
-      console.log(`Server is listening on port ${port}`);
-    });
-  })
-  .catch((error) => {
-    console.error("[startup] Application could not start.", error);
-    process.exitCode = 1;
+// Serve the SPA entry point for browser navigation and refreshes.
+app.get("/{*splat}", (request, response) => {
+  if (request.path.startsWith("/api/")) return response.status(404).json({ error: "API route not found." });
+  return response.sendFile(path.join(frontendBuildDirectory, "index.html"), (error) => {
+    if (error && !response.headersSent) response.status(503).send("Frontend build unavailable. Run npm run build.");
   });
+});
+
+let initialization;
+function initializeApp() {
+  if (!initialization) {
+    initialization = initializeDataStore().then(() => app).catch((error) => {
+      initialization = undefined;
+      throw error;
+    });
+  }
+  return initialization;
+}
+
+if (require.main === module) {
+  initializeApp()
+    .then(() => {
+      app.listen(port, "127.0.0.1", () => {
+        console.log(`Server is listening on port ${port}`);
+      });
+    })
+    .catch((error) => {
+      console.error("[startup] Application could not start.", error);
+      process.exitCode = 1;
+    });
+}
+
+module.exports = { app, initializeApp };

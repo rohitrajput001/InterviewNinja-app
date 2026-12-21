@@ -7,7 +7,7 @@
     "prestart": "npm run build",
     "start": "node index.js",
     "dev": "concurrently -k -n api,web \"npm:server:dev\" \"npm:client:dev\"",
-    "server:dev": "nodemon --watch index.js --watch backend.js --watch .env --ext js index.js",
+    "server:dev": "nodemon --watch index.js --watch backend.js --watch auth.js --watch config.js --watch data-store.js --watch community-api.js --watch audit-log.js --watch .env --ext js,json index.js",
     "client:dev": "vite frontend --config frontend/vite.config.mjs --host 127.0.0.1 --port 5173",
     "build": "vite build frontend --config frontend/vite.config.mjs",
     "test": "node --test",

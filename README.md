@@ -1,10 +1,10 @@
 # InterviewNinja
 
-InterviewNinja is a personal, localhost-only resume analysis, interview practice, and learning community app.
+InterviewNinja is a React and Express application for resume analysis, interview practice, and a learning community.
 
 ## Run locally
 
-Use Node.js 22 or newer. Install dependencies, create `.env` from `.env.example` only if you do not already have a `.env`, and add your AI provider key:
+Use Node.js 22 or newer. From the project folder, run the following commands.
 
 ```powershell
 npm install
@@ -12,29 +12,25 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 npm run dev
 ```
 
-Open <http://127.0.0.1:5173>. The API runs on <http://127.0.0.1:3000>. For a built frontend served by the API, use `npm start`.
+Open <http://127.0.0.1:5173>. The API runs on port 3000 by default. For a production build served locally, run `npm start` and open <http://127.0.0.1:3000>.
 
-## Accounts and authentication
+In VS Code, open the Run and Debug panel and select **InterviewNinja full stack**. Stop any existing development servers before launching the debugger to avoid port conflicts.
 
-Sign up with a 3–32 character username, email address, mobile number in international format (for example `+14155552671`), and a password of at least 9 characters. Login accepts the username, email, or mobile number. Passwords are bcrypt-hashed; authenticated API requests use a 24-hour JWT in an HttpOnly, SameSite=Strict cookie. Use the Sign out button to clear the session.
+The app uses the environment settings described in `.env.example`. Without a database, local data is temporary. AI scoring requires a configured model provider.
 
-When `DATABASE_URL` is configured, account records are stored in PostgreSQL. Without it, the app uses temporary in-memory storage, so accounts and app data are lost when the server stops.
+## Deploy to Netlify
 
-## Pages and Community
+The repository includes `netlify.toml` and `netlify/functions/api.js`. Netlify builds the frontend into `frontend/dist` and deploys the Express API as a function.
 
-- `/` is the public InterviewNinja homepage. `/design-preview` keeps both the Studio-led and Community-led homepage directions available for comparison.
-- `/login` and `/signup` manage the account session. `/interview`, `/community`, and `/profile/:username` require sign-in; API requests also enforce authentication.
-- Community members can publish text posts, browse Explore or Following feeds, like and comment on posts, follow other members, and edit a public display name and bio.
-- Public profiles do not expose account email addresses or mobile numbers. Community posts and profiles use the existing PostgreSQL store when configured; without it, data is temporary in memory.
-- The Toolkit and MERN social-app text on the homepage are separate user-provided portfolio content. They are not claims about the tools or persistence used by InterviewNinja itself.
+1. Put the project in a Git repository, excluding `.env` and `node_modules`.
+2. In Netlify, select **Add new project** and import the repository.
+3. Use the repository root as the base directory. The included configuration sets the build command to `npm run build`, publish directory to `frontend/dist`, and functions directory to `netlify/functions`.
+4. Supply the application’s production environment values in the Netlify project settings. The existing application expects `DATABASE_URL` and `JWT_SECRET` in production, and uses `CORS_ORIGINS` and the AI provider settings from `.env.example`.
+5. Deploy the project. Visit `/ping` to check the API and open `/login` or `/interview` to check browser routing.
 
-## Local security settings
+For a local checkout without a Git remote, Netlify CLI can also build and deploy the project from its root using `npx netlify deploy --build`, then `npx netlify deploy --build --prod` when ready to publish. Uploading only `frontend/dist` publishes the static frontend and omits the API function.
 
-- Both the Express API and Vite development server bind to `127.0.0.1`.
-- Helmet security headers, an exact-origin CORS allowlist, and request rate limits are enabled.
-- `CORS_ORIGINS` is a comma-separated list of trusted origins. Its default allows the local app URLs; the Playwright configuration adds its test-only local origin.
-- In local development, `JWT_SECRET` may be left unset; the app generates an ephemeral secret and sessions expire when the server restarts. Set a private value of at least 32 bytes to keep sessions valid across restarts. Production mode requires this setting and uses Secure cookies.
-- The project is configured for local use, not public hosting. Do not expose it through a public tunnel or deploy it without reviewing the authentication, HTTPS, persistence, and origin settings.
+Netlify functions have request-size and execution-time limits. Large PDFs and slow model responses may exceed the platform’s limits. The in-memory store is temporary across function instances, so use the application’s database integration for durable data.
 
 ## Checks
 
@@ -44,3 +40,7 @@ npm run build
 npx playwright install chromium
 npm run test:e2e
 ```
+
+If Chromium is already installed locally, `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` can point to its executable for the browser checks.
+
+Public routes include `/`, `/login`, and `/signup`. The interview, community, and profile pages require a session.

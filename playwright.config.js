@@ -6,9 +6,12 @@ module.exports = defineConfig({
   use: {
     baseURL: "http://127.0.0.1:3002",
     headless: true,
+    ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? {
+      launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH },
+    } : {}),
   },
   webServer: {
-    command: "npm run build && node index.js",
+    command: "node index.js",
     url: "http://127.0.0.1:3002/ping",
     env: {
       ...process.env,
